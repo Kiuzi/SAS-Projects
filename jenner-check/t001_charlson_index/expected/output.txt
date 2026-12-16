@@ -1,0 +1,12 @@
+                                                   The Jenner System            13:52 Wednesday, December 16, 2026     1
+
+                                                         pat_
+                                          Obs    MRN      ID     CHARLSON_PRE
+
+                                           1     M001      1           3
+                                           2     M002      2           4
+                                           3     M003      3           9
+                                           4     M004      4           7
+                                           5     M005      5           4
+                                           6     M006      6           2
+

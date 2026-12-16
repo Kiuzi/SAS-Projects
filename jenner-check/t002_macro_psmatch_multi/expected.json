@@ -1,0 +1,17 @@
+{
+  "_captured_at": "2026-12-16T13:52:23.015927Z",
+  "_captured_run_id": "r_031e59f29b214ec58feb72a9abad4480",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "NOTE: There were 5 observations read from the data set WORK.MATCHED."
+  ],
+  "log_does_not_contain": [
+    "ERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}

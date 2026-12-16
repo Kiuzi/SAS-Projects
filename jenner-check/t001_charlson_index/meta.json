@@ -1,0 +1,7 @@
+{
+  "bundle": "t001_charlson_index",
+  "source_file": "Charlson.sas",
+  "source_blob_sha": "a64bf3e28c39004c77d4ec4844d597f163ca6583",
+  "source_commit": "937bf266ed5926436d9219c1ddb0da480cfd1ecc",
+  "notes": "Charlson comorbidity flags per MRN; the proc import is replaced by a 13-row inline Charlson0 stand-in in autoexec.sas, and a closing proc print is added."
+}

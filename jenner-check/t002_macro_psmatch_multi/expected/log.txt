@@ -1,0 +1,1062 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /* stand-in for the propensity_scores data set the script reads */
+5          data propensity_scores;
+6            input pat_id drug_treat_flag ps;
+7            datalines;
+23         ;
+24         run;
+
+NOTE: The data set WORK.PROPENSITY_SCORES has 15 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+25
+26         * Propensity Score matching macro;
+27         * This macro is derived from:http://www.lexjansen.com/nesug/nesug10/ad/ad05.pdf;
+28         * it works fine on smaller samples, on larger samples like the one that I tried for a sample of 4000 it takes about half a day to run;
+29
+30         * First split data into two cohort of treated(case) vs not treated(control);
+31         data prop_score_treated
+32          prop_score_untreated;
+33          set propensity_scores;
+34          if drug_treat_flag = 1 then output prop_score_treated;
+35          else if drug_treat_flag = 0 then output prop_score_untreated;
+36          run;
+
+NOTE: There were 15 observations read from the data set WORK.PROPENSITY_SCORES.
+NOTE: The data set WORK.PROP_SCORE_TREATED has 5 observations and 3 variables.
+NOTE: The data set WORK.PROP_SCORE_UNTREATED has 10 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+37
+38         * The matching macro;
+39         %macro psmatch_multi(pat_dsn =, /* Name of data set with patient data */
+40          pat_idvar=, /* Name of Patient ID variable in data set &PAT_DSN */
+41          pat_psvar=, /* Name of Propensity Score variable in data set &PAT_DSN */
+42          cntl_dsn=, /* Name of data set with control data */
+43          cntl_idvar=, /* Name of Control ID variable in data set &CNTL_DSN */
+44          cntl_psvar=, /* Name of Propensity Score variable in data set &CNTL_DSN */
+45          match_dsn=, /* Name of output data set with N:1 matches */
+46          match_ratio=, /* Number of control matches per patient */
+47          score_diff=, /* Maximum allowable absolute differences between propensity scores*/
+48          seed=1234567890) /* Optional input seed for random number generator */
+49         ;
+50
+51          proc datasets nolist;
+52          delete __final_matched_pairs;
+53          run;
+54          quit;
+55
+56          %local __dsid __varnum __cntl_type __rc __num;
+57
+58          %let __dsid = %sysfunc(open(&cntl_dsn,i));
+59          %let __varnum = %sysfunc(varnum(&__dsid, &cntl_idvar));
+60          %let __cntl_type = %sysfunc(vartype(&__dsid, &__varnum));
+61          %let __rc = %sysfunc(close(&__dsid));
+62          %put &__cntl_type;
+63
+64          data __patmatch (keep = &pat_idvar &pat_psvar);
+65          set &pat_dsn;
+66          run;
+67
+68          data __contmatch (keep = &cntl_idvar &cntl_psvar);
+69          set &cntl_dsn;
+70          run;
+71
+72          proc sql;
+73          create table __matches0 as
+74          select
+75          p.&pat_idvar as pat_idvar,
+76          c.&cntl_idvar as cntl_idvar,
+77          p.&pat_psvar as pat_score,
+78          c.&cntl_psvar as cntl_score
+79          from __patmatch p left join __contmatch c
+80          on abs(p.&pat_psvar - c.&cntl_psvar) <= &score_diff
+81          order by pat_idvar;
+82          quit;
+83
+84          data __possible_matches;
+85          set __matches0;
+86
+87          rand_num = ranuni(&seed);
+88
+89          %if &__cntl_type = C %then %do;
+90          if cntl_idvar ^= '';
+91          %end;
+92          %else %if &__cntl_type = N %then %do;
+93          if cntl_idvar ^= .;
+94          %end;
+95
+96          n = 1;
+97
+98          run;
+99
+100         proc freq data=__possible_matches noprint;
+101         tables pat_idvar / out=__matchfreq (keep = pat_idvar count);
+102         run;
+103
+104         data __matches_freq0;
+105         merge __possible_matches
+106         __matchfreq;
+107         by pat_idvar;
+108         run;
+109
+110         proc freq data=__possible_matches noprint;
+111         tables cntl_idvar / out=__cntlfreq (keep = cntl_idvar count rename = (count = cntl_count));
+112         run;
+113         proc sort data=__matches_freq0;
+114         by cntl_idvar;
+115         run;
+116         data __matches_freq;
+117         merge __matches_freq0
+118         __cntlfreq;
+119         by cntl_idvar;
+120
+121         if count >= &match_ratio;
+122         run;
+123         proc datasets nolist;
+124         delete __matches0;
+125         run;
+126         quit;
+127
+128         %let __dsid = %sysfunc(open(__matches_freq,i));
+129         %let __num = %sysfunc(attrn(&__dsid,nobs));
+130         %let __rc = %sysfunc(close(&__dsid));
+131         %do %while (&__num >= 1);
+132         proc sort data=__matches_freq;
+133         by count cntl_count rand_num pat_idvar;
+134         run;
+135
+136         data __first_pat_idvar (keep = pat_idvar);
+137         set __matches_freq;
+138         by n;
+139         if first.n;
+140         run;
+141
+142         proc sort data=__matches_freq;
+143         by pat_idvar count cntl_count rand_num;
+144         run;
+145
+146         data __all_first_id;
+147         merge __matches_freq
+148         __first_pat_idvar (in=i);
+149         by pat_idvar;
+150         if i;
+151         num + 1;
+152         run;
+153         data __new_matched_pairs (keep = pat_idvar cntl_idvar pat_score cntl_score);
+154         set __all_first_id;
+155
+156         label pat_idvar = "Patient ID, original variable name &pat_idvar"
+157         cntl_idvar = "Matched Control ID, original variable name &cntl_idvar"
+158         pat_score = "Patient Propensity Score, original var name &pat_psvar"
+159         cntl_score = "Matched Control Propensity Score, orig var &cntl_psvar"
+160         ;
+161         if num <= &match_ratio;
+162         run;
+163
+164         proc sort data=__new_matched_pairs (keep = pat_idvar)
+165         out=__new_matched_pats nodupkey;
+166         by pat_idvar;
+167         run;
+168         data __match_remove_pat;
+169         merge __possible_matches
+170         __new_matched_pats (in=id);
+171         by pat_idvar;
+172         if ^id;
+173         run;
+174
+175         proc sort data=__new_matched_pairs (keep = cntl_idvar) out=__remove_cont;
+176         by cntl_idvar;
+177         run;
+178         proc sort data=__match_remove_pat;
+179         by cntl_idvar;
+180         run;
+181
+182         data __match_remove_cont;
+183         merge __match_remove_pat
+184         __remove_cont (in=id);
+185         by cntl_idvar;
+186         if ^id;
+187         run;
+188         proc sort data=__match_remove_cont out=__possible_matches;
+189         by pat_idvar;
+190         run;
+191
+192         proc append base=__final_matched_pairs data=__new_matched_pairs;
+193         run;
+194
+195         proc freq data=__possible_matches noprint;
+196         tables pat_idvar / out=__matchfreq (keep = pat_idvar count);
+197         run;
+198
+199         data __matches_freq0;
+200         merge __possible_matches
+201         __matchfreq;
+202         by pat_idvar;
+203         run;
+204
+205         proc freq data=__possible_matches noprint;
+206         tables cntl_idvar / out=__cntlfreq (keep = cntl_idvar count rename = (count = cntl_count));
+207         run;
+208         proc sort data=__matches_freq0;
+209         by cntl_idvar;
+210         run;
+211         data __matches_freq;
+212         merge __matches_freq0
+213         __cntlfreq;
+214         by cntl_idvar;
+215
+216         if count >= &match_ratio;
+217         run;
+218
+219         %let __dsid = %sysfunc(open(__matches_freq,i));
+220         %let __num = %sysfunc(attrn(&__dsid,nobs));
+221         %let __rc = %sysfunc(close(&__dsid));
+222         %end; /* of " %do %while (&__num >= 1); */
+223
+224
+225         proc sort data=__final_matched_pairs;
+226         by pat_idvar pat_score;
+227         run;
+228         data __patmatch_orig;
+229         set __patmatch (rename= (&pat_idvar = pat_idvar &pat_psvar = pat_score));
+230         run;
+231         proc sort data=__patmatch_orig;
+232         by pat_idvar;
+233         run;
+234         data &match_dsn (label = "Final Matched Pairs for Propensity Score Matching");
+235         merge __final_matched_pairs
+236         __patmatch_orig;
+237         by pat_idvar pat_score;
+238         run;
+239         /***************************************************/
+240         /* Delete all temporary datasets created by macro
+241         /***************************************************/
+242         proc datasets nolist;
+243         delete __contmatch __final_matched_pairs __matches_freq0 __matches_freq
+244         __match_pair0 __matchfreq __match_remove_cont __match_remove_pat
+245         __new_matched_pairs __patmatch __patmatch_orig __possible_matches
+246         __remove_cont __cntlfreq __first_pat_idvar __all_first_id
+247         __new_matched_pats;
+248         run;
+249         quit;
+250        %mend psmatch_multi;
+251
+252        /* added for the bundle: a caller for the macro */
+253        %psmatch_multi(pat_dsn=prop_score_treated, pat_idvar=pat_id, pat_psvar=ps,
+254                       cntl_dsn=prop_score_untreated, cntl_idvar=pat_id, cntl_psvar=ps,
+255                       match_dsn=matched, match_ratio=1, score_diff=0.05);
+NOTE: The file WORK.__FINAL_MATCHED_PAIRS (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+N
+
+NOTE: There were 5 observations read from the data set WORK.PROP_SCORE_TREATED.
+NOTE: The data set WORK.__PATMATCH has 5 observations and 2 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.PROP_SCORE_UNTREATED.
+NOTE: The data set WORK.__CONTMATCH has 10 observations and 2 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The execution of this query involves performing one or more Cartesian product joins that can not be optimized.
+NOTE: Table WORK.__MATCHES0 created, with 10 rows and 4 columns.
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.03 seconds
+      cpu time            0.03 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES0.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 10 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__MATCHFREQ has 5 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 5 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 10 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__CNTLFREQ has 10 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 10 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 10 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 10 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: Deleting WORK.__MATCHES0 (memtype=DATA).
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 10 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__FIRST_PAT_IDVAR has 1 observations and 1 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 10 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: There were 1 observations read from the data set WORK.__FIRST_PAT_IDVAR.
+NOTE: The data set WORK.__ALL_FIRST_ID has 2 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__ALL_FIRST_ID.
+NOTE: The data set WORK.__NEW_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.__NEW_MATCHED_PATS has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PATS.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 8 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__REMOVE_CONT has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 8 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 8 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: There were 1 observations read from the data set WORK.__REMOVE_CONT.
+NOTE: The data set WORK.__MATCH_REMOVE_CONT has 8 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 8 observations read from the data set WORK.__MATCH_REMOVE_CONT.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 8 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Appending WORK.__NEW_MATCHED_PAIRS to WORK.__FINAL_MATCHED_PAIRS.
+NOTE: BASE data set does not exist. DATA file is being copied to BASE file.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: PROCEDURE APPEND used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The data set WORK.__MATCHFREQ has 4 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 4 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 8 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__CNTLFREQ has 8 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 8 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 8 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 8 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 8 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__FIRST_PAT_IDVAR has 1 observations and 1 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 8 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: There were 1 observations read from the data set WORK.__FIRST_PAT_IDVAR.
+NOTE: The data set WORK.__ALL_FIRST_ID has 2 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__ALL_FIRST_ID.
+NOTE: The data set WORK.__NEW_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.__NEW_MATCHED_PATS has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 8 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PATS.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 6 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__REMOVE_CONT has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 6 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 6 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: There were 1 observations read from the data set WORK.__REMOVE_CONT.
+NOTE: The data set WORK.__MATCH_REMOVE_CONT has 6 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 6 observations read from the data set WORK.__MATCH_REMOVE_CONT.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 6 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Appending WORK.__NEW_MATCHED_PAIRS to WORK.__FINAL_MATCHED_PAIRS.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 1 observations added.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 2 observations and 4 variables.
+NOTE: PROCEDURE APPEND used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The data set WORK.__MATCHFREQ has 3 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 3 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 6 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__CNTLFREQ has 6 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 6 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 6 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 6 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 6 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__FIRST_PAT_IDVAR has 1 observations and 1 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 6 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: There were 1 observations read from the data set WORK.__FIRST_PAT_IDVAR.
+NOTE: The data set WORK.__ALL_FIRST_ID has 2 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.04 seconds
+      cpu time            0.04 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__ALL_FIRST_ID.
+NOTE: The data set WORK.__NEW_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.__NEW_MATCHED_PATS has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PATS.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 4 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__REMOVE_CONT has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 4 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 4 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: There were 1 observations read from the data set WORK.__REMOVE_CONT.
+NOTE: The data set WORK.__MATCH_REMOVE_CONT has 4 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.03 seconds
+      cpu time            0.03 seconds
+      
+
+NOTE: There were 4 observations read from the data set WORK.__MATCH_REMOVE_CONT.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 4 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Appending WORK.__NEW_MATCHED_PAIRS to WORK.__FINAL_MATCHED_PAIRS.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 1 observations added.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 3 observations and 4 variables.
+NOTE: PROCEDURE APPEND used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The data set WORK.__MATCHFREQ has 2 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 2 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 4 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__CNTLFREQ has 4 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 4 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 4 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 4 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 4 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__FIRST_PAT_IDVAR has 1 observations and 1 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 4 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: There were 1 observations read from the data set WORK.__FIRST_PAT_IDVAR.
+NOTE: The data set WORK.__ALL_FIRST_ID has 2 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__ALL_FIRST_ID.
+NOTE: The data set WORK.__NEW_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.__NEW_MATCHED_PATS has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PATS.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 2 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__REMOVE_CONT has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 2 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 2 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: There were 1 observations read from the data set WORK.__REMOVE_CONT.
+NOTE: The data set WORK.__MATCH_REMOVE_CONT has 2 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 2 observations read from the data set WORK.__MATCH_REMOVE_CONT.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 2 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: Appending WORK.__NEW_MATCHED_PAIRS to WORK.__FINAL_MATCHED_PAIRS.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 1 observations added.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 4 observations and 4 variables.
+NOTE: PROCEDURE APPEND used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: The data set WORK.__MATCHFREQ has 1 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 2 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+NOTE: The data set WORK.__CNTLFREQ has 2 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 2 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 2 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 2 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 2 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__FIRST_PAT_IDVAR has 1 observations and 1 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 2 observations and 8 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__MATCHES_FREQ.
+NOTE: There were 1 observations read from the data set WORK.__FIRST_PAT_IDVAR.
+NOTE: The data set WORK.__ALL_FIRST_ID has 2 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__ALL_FIRST_ID.
+NOTE: The data set WORK.__NEW_MATCHED_PAIRS has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 0 observations with duplicate key values were deleted.
+NOTE: The data set WORK.__NEW_MATCHED_PATS has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 2 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PATS.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 0 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: The data set WORK.__REMOVE_CONT has 1 observations and 1 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Input data set is empty.
+NOTE: The data set WORK.__MATCH_REMOVE_PAT has 0 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 0 observations read from the data set WORK.__MATCH_REMOVE_PAT.
+NOTE: There were 1 observations read from the data set WORK.__REMOVE_CONT.
+NOTE: The data set WORK.__MATCH_REMOVE_CONT has 0 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: Input data set is empty.
+NOTE: The data set WORK.__POSSIBLE_MATCHES has 0 observations and 6 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Appending WORK.__NEW_MATCHED_PAIRS to WORK.__FINAL_MATCHED_PAIRS.
+NOTE: There were 1 observations read from the data set WORK.__NEW_MATCHED_PAIRS.
+NOTE: 1 observations added.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 5 observations and 4 variables.
+NOTE: PROCEDURE APPEND used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: No observations in data set WORK.__POSSIBLE_MATCHES.
+NOTE: The data set WORK.__MATCHFREQ has 0 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 0 observations read from the data set WORK.__POSSIBLE_MATCHES.
+NOTE: There were 0 observations read from the data set WORK.__MATCHFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 0 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: No observations in data set WORK.__POSSIBLE_MATCHES.
+NOTE: The data set WORK.__CNTLFREQ has 0 observations and 2 variables.
+NOTE: PROCEDURE FREQ used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Input data set is empty.
+NOTE: The data set WORK.__MATCHES_FREQ0 has 0 observations and 7 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 0 observations read from the data set WORK.__MATCHES_FREQ0.
+NOTE: There were 0 observations read from the data set WORK.__CNTLFREQ.
+NOTE: The data set WORK.__MATCHES_FREQ has 0 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: There were 5 observations read from the data set WORK.__FINAL_MATCHED_PAIRS.
+NOTE: The data set WORK.__FINAL_MATCHED_PAIRS has 5 observations and 4 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 5 observations read from the data set WORK.__PATMATCH.
+NOTE: The data set WORK.__PATMATCH_ORIG has 5 observations and 2 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 5 observations read from the data set WORK.__PATMATCH_ORIG.
+NOTE: The data set WORK.__PATMATCH_ORIG has 5 observations and 2 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 5 observations read from the data set WORK.__FINAL_MATCHED_PAIRS.
+NOTE: There were 5 observations read from the data set WORK.__PATMATCH_ORIG.
+NOTE: The data set WORK.MATCHED has 5 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+NOTE: Deleting WORK.__CONTMATCH (memtype=DATA).
+NOTE: Deleting WORK.__FINAL_MATCHED_PAIRS (memtype=DATA).
+NOTE: Deleting WORK.__MATCHES_FREQ0 (memtype=DATA).
+NOTE: Deleting WORK.__MATCHES_FREQ (memtype=DATA).
+NOTE: The file WORK.__MATCH_PAIR0 (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: Deleting WORK.__MATCHFREQ (memtype=DATA).
+NOTE: Deleting WORK.__MATCH_REMOVE_CONT (memtype=DATA).
+NOTE: Deleting WORK.__MATCH_REMOVE_PAT (memtype=DATA).
+NOTE: Deleting WORK.__NEW_MATCHED_PAIRS (memtype=DATA).
+NOTE: Deleting WORK.__PATMATCH (memtype=DATA).
+NOTE: Deleting WORK.__PATMATCH_ORIG (memtype=DATA).
+NOTE: Deleting WORK.__POSSIBLE_MATCHES (memtype=DATA).
+NOTE: Deleting WORK.__REMOVE_CONT (memtype=DATA).
+NOTE: Deleting WORK.__CNTLFREQ (memtype=DATA).
+NOTE: Deleting WORK.__FIRST_PAT_IDVAR (memtype=DATA).
+NOTE: Deleting WORK.__ALL_FIRST_ID (memtype=DATA).
+NOTE: Deleting WORK.__NEW_MATCHED_PATS (memtype=DATA).
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+256
+257        proc print data=matched; run;
+
+NOTE: There were 5 observations read from the data set WORK.MATCHED.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+

@@ -1,0 +1,11 @@
+                                                   The Jenner System            13:52 Wednesday, December 16, 2026     1
+
+                                                pat_    cntl_     pat_    cntl_
+                                        Obs    idvar    idvar    score    score
+
+                                         1       1         6      0.10     0.11
+                                         2       2         9      0.22     0.24
+                                         3       3        11      0.35     0.37
+                                         4       4        12      0.48     0.47
+                                         5       5        15      0.61     0.63
+

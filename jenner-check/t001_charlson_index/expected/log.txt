@@ -1,0 +1,186 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /* stand-in for the Charlson.xlsx import: one row per MRN and diagnosis code */
+5          data Charlson0;
+6            length MRN $8 pat_ID 8 code $8;
+7            input MRN $ pat_ID code $;
+8            datalines;
+22         ;
+23         run;
+
+NOTE: The data set WORK.CHARLSON0 has 13 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+24
+25         proc sort data=Charlson0; by MRN; run;
+NOTE: There were 13 observations read from the data set WORK.CHARLSON0.
+NOTE: The data set WORK.CHARLSON0 has 13 observations and 3 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+26         **********************************
+27         * Find Charlson ;
+28         *********************************;
+29
+30         data Charlson1 (compress=yes ); set Charlson0;
+31         	array adx code;
+32         	do over adx;
+33
+34         	  	/* Myocardial Infarction */
+35                   if  COMPRESS(adx,".") IN: ('410','412') or
+36         			COMPRESS(adx,".")  IN: ('I21', 'I22','I252') then CC1MI = 1;
+37
+38                  /* Congestive Heart Failure */
+39                   if  COMPRESS(adx,".") IN: ('39891','40201','40211','40291','40401','40403','40411','40413','40491','40493',
+40                                  '4254','4255','4257','4258','4259','428')  or
+41         			COMPRESS(adx,".")  IN: ('I43','I50','I099','I110','I130','I132','I255','I420','I425','I426',
+42                                  'I427','I428','I429','P290') then CC2CHF= 1;
+43                  /* Periphral Vascular Disease */
+44                   if  COMPRESS(adx,".") IN: ('0930','4373','440','441','4431','4432','4438','4439','4471','5571','5579','V434')  or
+45         			COMPRESS(adx,".")  IN:  ('I70','I71','I731','I738','I739','I771','I790','I792','K551','K558',
+46                                  'K559','Z958','Z959') then CC3VASC = 1;
+47                  /* Cerebrovascular Disease */
+48                   if COMPRESS(adx,".") IN: ('36234','430','431','432','433','434','435','436','437','438')  or
+49         			COMPRESS(adx,".")  IN: ('G45','G46','I60','I61','I62','I63','I64','I65','I66','I67','I68',
+50                                  'I69','H340') then CC4STROKE = 1;
+51                  /* Dementia */
+52                   if  COMPRESS(adx,".") IN: ('290','2941','3312')  or
+53         			COMPRESS(adx,".")  IN: ('F00','F01','F02','F03','G30','F051','G311') then CC5DEM = 1;
+54                  /* Chronic Pulmonary Disease */
+55                   if  COMPRESS(adx,".") IN: ('4168','4169','490','491','492','493','494','495','496','500','501','502','503',
+56                                   '504','505','5064','5081','5088')  or
+57         			COMPRESS(adx,".")  IN: ('J40','J41','J42','J43','J44','J45','J46','J47','J60','J61','J62','J63',
+58                                  'J64','J65','J66','J67''I278','I279','J684','J701','J703') then CC6COPD= 1;
+59                  /* Connective Tissue Disease-Rheumatic Disease */
+60                   if  COMPRESS(adx,".") IN: ('4465','7100','7101','7102','7103','7104','7140','7141','7142','7148','725') or
+61         			COMPRESS(adx,".")  IN: ('M05','M32','M33','M34','M06','M315','M351','M353','M360') then CC7RHEUM = 1;
+62                  /* Peptic Ulcer Disease */
+63                   if   COMPRESS(adx,".") IN: ('531','532','533','534') or
+64         			COMPRESS(adx,".")  IN: ('K25','K26','K27','K28') then CC8PUD = 1;
+65                  /* Mild Liver Disease */
+66                   if  COMPRESS(adx,".") IN: ('07022','07023','07032','07033','07044','07054','0706','0709','570','571','5733',
+67                                 '5734','5738','5739','V427') or
+68         			COMPRESS(adx,".")  IN: ('B18','K73','K74','K700','K701','K702','K703','K709','K717','K713',
+69                                  'K714','K715','K760','K762','K763','K764','K768','K769','Z944') then CC9CIRRH = 1;
+70                  /* Diabetes without complications */
+71                   if  COMPRESS(adx,".") IN: ('2500','2501','2502','2503','2508','2509') or
+72         			COMPRESS(adx,".")  IN: ('E100','E101','E106','E108','E109','E110','E111','E116','E118','E119',
+73                                  'E120','E121','E126','E128','E129','E130','E131','E136','E138','E139',
+74                                  'E140','E141','E146','E148','E149')  then CC10DIAB = 1;
+75                  /* Diabetes with complications */
+76                   if   COMPRESS(adx,".") IN: ('2504','2505','2506','2507') or
+77         			COMPRESS(adx,".")  IN: ('E102','E103','E104','E105','E107','E112','E113','E114','E115','E117',
+78                                  'E122','E123','E124','E125','E127','E132','E133','E134','E135','E137',
+79                                  'E142','E143','E144','E145','E147') then CC11DIABCOMPL = 1;
+80                  /* Paraplegia and Hemiplegia */
+81                   if  COMPRESS(adx,".") IN: ('3341','342','343','3440','3441','3442','3443','3444','3445','3446','3449') or
+82         			COMPRESS(adx,".")  IN: ('G81','G82','G041','G114','G801','G802','G830','G831','G832','G833',
+83                                  'G834','G839') then CC12PLEGIA = 1;
+84                  /* Renal Disease */
+85                   if  COMPRESS(adx,".") IN: ('40301','40311','40391','40402','40403','40412','40413','40492','40493','582',
+86                                  '5830','5831','5832','5834','5836','5837','585','586','5880','V420','V451','V56') or
+87         			COMPRESS(adx,".")  IN: ('N18','N19','N052','N053','N054','N055','N056','N057','N250','I120',
+88                                  'I131','N032','N033','N034','N035','N036','N037','Z490','Z491','Z492',
+89                                  'Z940','Z992') then CC13RENAL = 1;
+90                  /* Cancer */
+91                   if  COMPRESS(adx,".") IN: ('140','141','142','143','144','145','146','147','148','149','150','151','152','153',
+92                                  '154','155','156','157','158','159','160','161','162','163','164','165','170','171',
+93                                  '172','174','175','176','179','180','181','182','183','184','185','186','187','188',
+94                                  '189','190','191','192','193','194','195','200','201','202','203','204','205','206',
+95                                  '207','208','2386') or
+96         			COMPRESS(adx,".")  IN: ('C00','C01','C02','C03','C04','C05','C06','C07','C08','C09','C10','C11',
+97                                  'C12','C13','C14','C15','C16','C17','C18','C19','C20','C21','C22','C23',
+98                                  'C24','C25','C26','C30','C31','C32','C33','C34','C37','C38','C39','C40',
+99                                  'C41','C43','C45','C46','C47','C48','C49','C50','C51','C52','C53','C54',
+100                                 'C55','C56','C57','C58','C60','C61','C62','C63','C64','C65','C66','C67',
+101                                 'C68','C69','C70','C71','C72','C73','C74','C75','C76','C81','C82','C83',
+102                                 'C84','C85','C88','C90','C91','C92','C93','C94','C95','C96','C97') then CC14CANC = 1;
+103                 /* Moderate or Severe Liver Disease */
+104                  if  COMPRESS(adx,".") IN: ('4560','4561','4562','5722','5723','5724','5728') or
+105        			COMPRESS(adx,".")  IN: ('K704','K711','K721','K729','K765','K766','K767') then CC15HEPFAIL = 1;
+106                 /* Metastatic Carcinoma */
+107                  if  COMPRESS(adx,".") IN: ('196','197','198','199') or
+108        			COMPRESS(adx,".")  IN: ('C77','C78','C79','C80')  then CC16CAMETAS = 1;
+109                 /* AIDS/HIV */
+110                  if  COMPRESS(adx,".") IN: ('042','043','044') or
+111        			COMPRESS(adx,".")  IN: ('B20','B21','B22','B24') then CC17HIVAIDS = 1;
+112        		***** end of charlson;
+113        	END;
+114
+115        	ARRAY zero CC1MI -- CC17HIVAIDS ; DO OVER zero; if zero='.' then zero=0;end;
+116
+117        	run;
+NOTE: Character values have been converted to numeric values at the places given by: (Line):(Column).
+
+NOTE: There were 13 observations read from the data set WORK.CHARLSON0.
+NOTE: The data set WORK.CHARLSON1 has 13 observations and 20 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+118
+119        proc sql;
+120        	create table Charlson2 as select distinct MRN, pat_ID
+121
+122        		, MAX(CC1MI >0) as CC1MI
+123           		, MAX(CC2CHF >0) as CC2CHF
+124          	    , MAX(CC3VASC >0) as CC3VASC
+125          		, MAX(CC4STROKE >0) as CC4STROKE
+126          		, MAX(CC5DEM >0) as CC5DEM
+127         		, MAX(CC6COPD >0) as CC6COPD
+128         		, MAX(CC7RHEUM >0) as CC7RHEUM
+129         		, MAX(CC8PUD >0) as CC8PUD
+130         		, MAX(CC9CIRRH >0) as CC9CIRRH
+131         		, MAX(CC10DIAB >0) as CC10DIAB
+132         		, MAX(CC11DIABCOMPL >0) as CC11DIABCOMPL
+133         		, MAX(CC12PLEGIA >0) as CC12PLEGIA
+134         		, MAX(CC13RENAL >0) as CC13RENAL
+135         		, MAX(CC14CANC >0) as CC14CANC
+136         		, MAX(CC15HEPFAIL >0) as CC15HEPFAIL
+137         		, MAX(CC16CAMETAS >0) as CC16CAMETAS
+138         		, MAX(CC17HIVAIDS >0) as CC17HIVAIDS
+139
+140        	from Charlson1
+141        	group by MRN;
+NOTE: The query requires remerging summary statistics back with the original data.
+NOTE: Table WORK.CHARLSON2 created, with 6 rows and 19 columns.
+142        quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.03 seconds
+      cpu time            0.03 seconds
+      
+
+143
+144        data Charlson3; set Charlson2 ;
+145        	CHARLSON_PRE = (CC1MI + CC2CHF + CC3VASC + CC4STROKE + CC5DEM + CC6COPD + CC7RHEUM + CC8PUD + CC9CIRRH + CC10DIAB
+146        				+ 2*CC11DIABCOMPL + 2*CC12PLEGIA + 2*CC13RENAL + 2*CC14CANC
+147        				+ 3*CC15HEPFAIL
+148        				+ 6*CC16CAMETAS + 6*CC17HIVAIDS);
+149        keep MRN Pat_ID CHARLSON_PRE;
+150        run;
+
+NOTE: There were 6 observations read from the data set WORK.CHARLSON2.
+NOTE: The data set WORK.CHARLSON3 has 6 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+151
+152        /* added for the bundle: show the result */
+153        proc print data=Charlson3; run;
+
+NOTE: There were 6 observations read from the data set WORK.CHARLSON3.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+

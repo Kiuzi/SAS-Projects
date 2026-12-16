@@ -1,0 +1,7 @@
+{
+  "bundle": "t002_macro_psmatch_multi",
+  "source_file": "PropensityScoreMatching.sas",
+  "source_blob_sha": "e4a232293ed6f585953aee98332b5d1701b74c03",
+  "source_commit": "937bf266ed5926436d9219c1ddb0da480cfd1ecc",
+  "notes": "psmatch_multi macro unmodified; inline 15-row propensity_scores stand-in in autoexec.sas and a caller plus proc print appended."
+}
